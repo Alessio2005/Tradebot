@@ -9,10 +9,10 @@ from datetime import date
 import pytest
 
 from tests.unit.options.market_helpers import CFG
+from tests.unit.options.synthetic_market import generate
 from tests.unit.options.test_engine_replay import SPEC
 from tradebot.options import cli
 from tradebot.options.data.store import write_market
-from tradebot.options.data.synthetic import generate
 from tradebot.options.engine.report import book_stats, replay_stats, strategy_stats
 from tradebot.options.engine.sweep import resolve_sweep_workers, run_sweep
 from tradebot.utils.failfast import TradebotContractError
@@ -97,6 +97,14 @@ def test_the_final_hedge_unwind_after_the_options_close_is_counted():
              "hedge_realized_usd": 3.0},               # aandelen nog open
             {"event": "hedge_fill", "position_id": "g", "hedge_realized_usd": 40.0}]   # afbouw
     assert strategy_stats(rows)["long_straddle_strangle"].total_pnl == -100.0 + 40.0
+
+
+def test_netted_hedge_legs_and_dividends_count_in_the_pnl():
+    rows = [_opened("g", "gamma_scalp"),
+            {"event": "hedge_netted", "position_id": "g", "hedge_realized_usd": 200.0},
+            {"event": "dividend", "position_id": "g", "hedge_realized_usd": 180.0},
+            {"event": "position_closed", "position_id": "g", "reason": "x", "exit_net": 0.0}]
+    assert strategy_stats(rows)["gamma_scalp"].total_pnl == 180.0
 
 
 def test_a_close_without_its_open_is_skipped():
