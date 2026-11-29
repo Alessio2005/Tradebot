@@ -97,16 +97,20 @@ def test_combo_prices_and_the_walk():
     assert s0.limit == pytest.approx(-1.01) and not s0.done
     assert walk_limit(-1.005, -0.98, 1, 0.01, 0.6).limit == pytest.approx(-1.0)
     assert walk_limit(-1.005, -0.98, 3, 0.01, 0.6).done
-    # Een spread van één tick: minstens één tick concessie, nooit voorbij natural (regressie:
-    # 811 van de 900 exits in de baseline-replay werden bij stap 1 geannuleerd).
-    assert walk_limit(1.00, 1.01, 1, 0.01, 0.6) == WalkStep(1.01, False)
-    assert walk_limit(1.00, 1.01, 2, 0.01, 0.6).done
-    assert walk_limit(1.00, 1.005, 1, 0.01, 0.6).done
-    # Mid tussen twee ticks: de start ligt een halve tick in ons voordeel, dan mag de walk nog
-    # één tick verder (regressie: 495 exits in de nieuwe baseline, bv. een calendar op −2,335).
-    assert walk_limit(-2.335, -2.315, 0, 0.01, 0.6).limit == pytest.approx(-2.34)
-    assert walk_limit(-2.335, -2.315, 2, 0.01, 0.6) == WalkStep(pytest.approx(-2.32), False)
-    assert walk_limit(-2.335, -2.315, 3, 0.01, 0.6).done
+    # Exits (`to_grid`): het plafond naar boven op het raster, minstens één tick, nooit voorbij
+    # natural (regressie: 811 en daarna 675 geannuleerde exits in de replays).
+    g = {"to_grid": True}
+    assert walk_limit(1.00, 1.01, 1, 0.01, 0.6, **g) == WalkStep(1.01, False)
+    assert walk_limit(1.00, 1.01, 2, 0.01, 0.6, **g).done
+    assert walk_limit(1.00, 1.005, 1, 0.01, 0.6, **g).done
+    assert walk_limit(1.00, 1.01, 1, 0.01, 0.6).done            # entry: strikt
+    assert walk_limit(-2.335, -2.315, 0, 0.01, 0.6, **g).limit == pytest.approx(-2.34)
+    assert walk_limit(-2.335, -2.315, 2, 0.01, 0.6, **g) == WalkStep(pytest.approx(-2.32), False)
+    assert walk_limit(-2.335, -2.315, 3, 0.01, 0.6, **g).done
+    assert walk_limit(0.41, 0.44, 2, 0.01, 0.6, **g) == WalkStep(pytest.approx(0.43), False)
+    assert walk_limit(0.41, 0.44, 3, 0.01, 0.6, **g).done
+    assert walk_limit(-0.41, -0.44, 3, 0.01, 0.6, **g).done     # natural < mid
+    assert walk_limit(-0.41, -0.44, 1, 0.01, 0.6, **g) == WalkStep(pytest.approx(-0.42), False)
     # Debit: begin onder mid en loop omhoog naar de ask.
     d0 = walk_limit(1.005, 1.03, 0, 0.01, 1.0)
     assert d0.limit == pytest.approx(1.0)

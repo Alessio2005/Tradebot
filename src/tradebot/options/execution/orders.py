@@ -17,8 +17,9 @@ mid      = Σ ratio × mid_leg               (ratio + kopen, − verkopen)
 natural  = Σ ratio × (ask bij kopen, bid bij verkopen)
 limit_0  = mid, afgerond op de combo-tick in het voordeel van ons (de markt moet bewegen)
 limit_k  = limit_0 + k × tick × richting   (richting: naar natural)
-stop als |limit_k − mid| > max(max_concession × |natural − mid|,
-                              min(|limit_0 − mid| + tick, |natural − mid|))
+stop als |limit_k − mid| > max_concession × |natural − mid|        (entry)
+exits: plafond = mid + max_concession × |natural − mid| × richting, naar het raster richting
+       natural, minstens limit_0 + 1 tick, nooit voorbij natural; stop voorbij het plafond
 ```
 
 Fair-value-anker (`execution.limit_anchor: fair`, alleen ENTRY; exits, STOP, ROLL en ADJUST
@@ -201,20 +202,27 @@ class WalkStep:
 
 
 def walk_limit(mid: float, natural: float, step: int, tick: float,
-               max_concession: float) -> WalkStep:
-    """De limiet bij stap `step` (0 = mid), afgerond op `tick`."""
+               max_concession: float, to_grid: bool = False) -> WalkStep:
+    """De limiet bij stap `step` (0 = mid), afgerond op `tick`.
+
+    Plafond: `mid ± max_concession × |natural − mid|`. Met `to_grid` (exits) naar boven
+    afgerond op het prijsraster (richting natural), minstens één tick voorbij de startlimiet,
+    en nooit voorbij natural. Zonder die afronding haalde een exit bij een spread van een paar
+    ticks de fill-drempel nooit: bij mid 0,41 en natural 0,44 mocht hij 0,018 toegeven, dus één
+    tick (0,42), terwijl 0,4 × 0,03 = 0,012 nodig is. In de baseline-replay werden zo honderden
+    exits na stap 1 geannuleerd (red-team-rapport 2026-11-28). Een entry houdt het strikte
+    plafond: die hoeft niet te vullen."""
     direction = 1.0 if natural >= mid else -1.0
     start = _favourable(mid, tick, direction)
     limit = round((start + step * direction) * tick, 10)
-    spread = abs(natural - mid)
-    # Minstens één tick voorbij de startlimiet (nooit voorbij natural): bij een spread van een
-    # paar ticks is `max_concession × spread` kleiner dan dat, en dan werd een order al na
-    # stap 1 geannuleerd zonder ooit te kunnen vullen (811 van de 900 exits in de
-    # baseline-replay, red-team-rapport 2026-11-28). Vanaf de startlimiet, want die ligt bij een
-    # mid tussen twee ticks al een halve tick in ons voordeel (495 exits in de nieuwe baseline).
-    first = abs(start * tick - mid) + tick
-    allowed = max(max_concession * spread, min(first, spread))
-    return WalkStep(limit, abs(limit - mid) > allowed + 1e-9 and step > 0)
+    if not to_grid:
+        allowed = max_concession * abs(natural - mid)
+        return WalkStep(limit, abs(limit - mid) > allowed + 1e-9 and step > 0)
+    reach = (mid + direction * max_concession * abs(natural - mid)) / tick
+    grid = math.ceil(reach - 1e-9) if direction > 0 else math.floor(reach + 1e-9)
+    cap = (max(grid, start + 1) if direction > 0 else min(grid, start - 1)) * tick
+    cap = min(cap, natural) if direction > 0 else max(cap, natural)
+    return WalkStep(limit, (limit - cap) * direction > 1e-9 and step > 0)
 
 
 def fair_walk_limit(mid: float, natural: float, fair: float, step: int, tick: float,

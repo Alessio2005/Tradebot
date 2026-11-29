@@ -500,7 +500,8 @@ class Engine:
         e = self.cfg.execution
         if not self._fair_anchored(purpose):
             return walk_limit(mid, natural, step, tick_for(e.ticks, mid, legs),
-                              self._concession(purpose, urgency)), None
+                              self._concession(purpose, urgency),
+                              to_grid=purpose is not Purpose.ENTRY), None
         fair = combo_fair(chain, self._surfaces.get(und), legs, self.settings.engines)
         if fair is None:                         # zelfde quotes als combo_prices: kan niet
             return None
