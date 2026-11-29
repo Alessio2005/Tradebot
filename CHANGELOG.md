@@ -4,6 +4,29 @@
 > Bronnen: docs/TRUE_ALPHA_AUDIT_2026-06-08.md, docs/data_dictionary.md,
 > docs/WAVE_LOG.md, code-annotaties (AUDIT-tags in src/).
 
+## Replayfixes uit het red-team-onderzoek (2026-11-29)
+
+Stap 1 van de blauwdruk (red-team-rapport 2026-11-28, `rapport.md`): eerst de meetlat
+repareren, dan pas strategieën kiezen. Geen strategie- of risicoparameter veranderd.
+
+- **Een leg zonder quote is nooit meer 0 USD waard** (`PaperBroker._leg_price`). Vroeger
+  verdween een open optie zonder bruikbare quote uit de equity; op 2025-11-24 (AAPL 270C,
+  bid/ask NaN) gaf dat een valse drawdown-HALT die de rest van de run stillegde. Nu, in
+  volgorde: de mid; QuantLib met de vol van de andere strikes van dezelfde expiratie en soort
+  (`pricing/strike_interp.py`); de laatste mid, minstens intrinsiek; de intrinsieke waarde.
+- **`summary.json` telt de waarderingen per bron** (`marks`: `quote`, `filled`, `model`,
+  `last`, `intrinsic`). Zo is zichtbaar hoeveel van de uitkomst op echte quotes rust.
+- **Een aangevulde DoltHub-quote gebruikt de IV van vandaag** (`data/dolthub._day_iv`).
+  Vroeger stond een contract dat uit de keten viel tot 60 handelsdagen op zijn laatste IV,
+  ook als de markt intussen bewoog. Nu: dezelfde expiratie staat vandaag in de keten, dan
+  lineair tussen de strikes van vandaag; anders de oude IV geschaald met het ATM-niveau van
+  vandaag (de expiratie het dichtst bij 30 dagen); alleen zonder keten vandaag de oude IV.
+- **De price-walk geeft minstens één tick concessie** (`walk_limit`), nooit voorbij natural.
+  Bij een spread van één tick was `max_concession × spread` kleiner dan een tick: 811 van de
+  900 exits in de baseline-replay werden bij stap 1 geannuleerd zonder te kunnen vullen.
+- De HALT zelf is niet versoepeld: de oorzaak van de valse HALT is weg, en een echte
+  drawdown moet net zo snel stoppen als voorheen.
+
 ## Replay op echte DoltHub-optieketens; synthetische markt weg als replaybron (2026-11-27)
 
 Op verzoek van Alessio: de synthetische marktdata (TSTA/TSTB) is geen replay- of demobron meer.

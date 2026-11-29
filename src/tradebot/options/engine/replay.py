@@ -44,6 +44,7 @@ class ReplayResult:
     journal: Path
     stats: ReplayStats
     buy_hold: dict[str, Any] | None = None   # SPY kopen en houden over dezelfde dagen
+    marks: dict[str, int] | None = None      # waarderingen per bron (`PaperBroker._leg_price`)
 
     def as_record(self) -> dict[str, Any]:
         return {"start_equity": self.start_equity, "end_equity": round(self.end_equity, 2),
@@ -52,7 +53,8 @@ class ReplayResult:
                 "positions_closed": self.positions_closed,
                 "open_short_legs_past_expiry": self.open_short_legs_past_expiry,
                 "halted": self.halted, "journal": str(self.journal),
-                "stats": self.stats.as_record(), "buy_hold": self.buy_hold}
+                "stats": self.stats.as_record(), "buy_hold": self.buy_hold,
+                "marks": self.marks}
 
 
 def replay_config(cfg: OptionsConfig, market: Market) -> OptionsConfig:
@@ -120,7 +122,8 @@ async def run_replay(cfg: OptionsConfig, market: Market, out: Path) -> ReplayRes
                        past, engine.halted,
                        engine.paths.journal,
                        replay_stats(rows, cfg.account.capital_usd, state.equity),
-                       _buy_hold(market, cfg.account.capital_usd))
+                       _buy_hold(market, cfg.account.capital_usd),
+                       dict(sorted(broker.mark_sources.items())))
     (out / "summary.json").write_text(json.dumps(res.as_record(), indent=1, sort_keys=True),
                                       encoding="utf-8")
     return res

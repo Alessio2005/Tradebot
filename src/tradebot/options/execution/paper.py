@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import dataclasses
+from collections import Counter
 from collections.abc import Mapping
 from datetime import date, datetime
 
@@ -25,6 +26,10 @@ from ..calendar import expiry_moment
 from ..chain.builder import Chain
 from ..contracts import OptionContract, Right
 from ..positions import MULTIPLIER
+from ..pricing.engines import Method
+from ..pricing.ql_env import scaled_time
+from ..pricing.strike_interp import interp_vol
+from ..pricing.vanilla import OptionInputs, price
 from ..rates import CashDividend
 from ..risk.gate import ApprovedOrder, ApprovedStockOrder
 from .broker import (
@@ -51,6 +56,26 @@ def settlement_kind(c: OptionContract, spot: float, qty: int) -> ExecutionKind:
     return ExecutionKind.EXERCISE if qty > 0 else ExecutionKind.ASSIGNMENT
 
 
+def _intrinsic(c: OptionContract, spot: float) -> float:
+    return max(spot - c.strike, 0.0) if c.right is Right.CALL else max(c.strike - spot, 0.0)
+
+
+def _model_price(c: OptionContract, chain: Chain) -> float | None:
+    """QuantLib (BAW, of FD bij een dividend in de looptijd) met de vol op de strike uit de
+    andere strikes van dezelfde expiratie en soort; None zonder die vols of op/na de
+    expiratiedag (dan telt de intrinsieke waarde, zie `_leg_price`)."""
+    if c.expiry <= chain.asof.date():
+        return None
+    vol = interp_vol([(o.contract.strike, iv) for o in chain.by_expiry(c.expiry, c.right)
+                      if (iv := o.iv) is not None], c.strike)
+    if vol is None:
+        return None
+    start = scaled_time(chain.asof, c.expiry).eval_date
+    method = Method.FD if chain.carry.dividends_in(start, c.expiry) else Method.BAW
+    return price(OptionInputs(chain.spot, c.strike, c.right, c.expiry, chain.asof, chain.carry),
+                 vol, method)
+
+
 class PaperBroker:
     def __init__(self, cash: float, fill_at_concession: float = 0.40,
                  commission_per_contract: float = 0.65, account_hash: str = "paper",
@@ -69,6 +94,8 @@ class PaperBroker:
         self._shares: dict[str, tuple[int, float]] = {}
         self._executions: list[Execution] = []
         self._fills = 0                                 # teller voor `exec_id`
+        self._marks: dict[str, float] = {}              # laatste mid per contract
+        self.mark_sources: Counter[str] = Counter()     # zie `_leg_price`
 
     # --- markt ----------------------------------------------------------------------------
 
@@ -137,9 +164,32 @@ class PaperBroker:
         return f"{cid}#{self._fills}"
 
     def _leg_price(self, c: OptionContract) -> float:
+        """De waarde van één optie per aandeel, en de bron ervan in `mark_sources`:
+
+        * `quote`: de mid van een echte quote; `filled`: de mid van een aangevulde quote
+          (open interest 0, zie `data.dolthub._fill`);
+        * `model`: geen bruikbare quote. QuantLib met de vol van dezelfde expiratie en soort op
+          de andere strikes van de keten (`interp_vol`);
+        * `last`: ook dat niet. De laatste mid van het contract, minstens de intrinsieke waarde;
+        * `intrinsic`: nooit een mid gezien en geen keten.
+
+        Vroeger was zo'n leg 0 waard. Een short call zonder quote verdween dan uit de equity
+        en een long put ook: dat gaf een valse drawdown-HALT (red-team-rapport 2026-11-28,
+        AAPL 270C op 2025-11-24)."""
         chain = self.chains.get(c.underlying)
         o = chain.find(c.expiry, c.strike, c.right) if chain is not None else None
-        return o.quote.mid if o is not None and o.quote.mid is not None else 0.0
+        if o is not None and o.quote.mid is not None:
+            self._marks[c.key()] = o.quote.mid
+            self.mark_sources["filled" if o.quote.open_interest == 0 else "quote"] += 1
+            return o.quote.mid
+        model = _model_price(c, chain) if chain is not None else None
+        if model is not None:
+            self.mark_sources["model"] += 1
+            return model
+        floor = _intrinsic(c, chain.spot) if chain is not None else 0.0
+        last = self._marks.get(c.key())
+        self.mark_sources["intrinsic" if last is None else "last"] += 1
+        return max(floor, last if last is not None else 0.0)
 
     def _book_option(self, c: OptionContract, qty: int, px: float) -> None:
         k = c.key()

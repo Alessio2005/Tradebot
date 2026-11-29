@@ -57,6 +57,7 @@ from ..contracts import OptionContract, Quote, Right
 from ..events import Events
 from ..pricing.engines import Method
 from ..pricing.ql_env import scaled_time
+from ..pricing.strike_interp import interp_vol
 from ..pricing.vanilla import OptionInputs, price
 from ..rates import Carry, CashDividend
 from .store import Market, Snapshot
@@ -358,9 +359,14 @@ def build_market(chains: pd.DataFrame, underlyings: Iterable[UnderlyingData], sp
             ts = datetime.combine(day, spec.snapshot_time, tzinfo=NY)
             spot = float(closes.loc[pd.Timestamp(day)])
             g = groups.get((n, day))
-            real = [] if g is None else _options(n, g, ts, spec, seen, i)
+            real, ivs = ([], {}) if g is None else _options(n, g, ts, spec)
+            smiles = _smiles(ivs)
+            level = _level(smiles, spot, day)
+            for c, (iv, spread) in ivs.items():
+                seen[c] = _Seen(iv, spread, i, level)
             have_c = {o.contract for o in real}
-            fill = [_fill(c, v, spot, ts, carry) for c, v in sorted(seen.items(), key=_key)
+            fill = [_fill(c, v, spot, ts, carry, _day_iv(c, v, smiles, level))
+                    for c, v in sorted(seen.items(), key=_key)
                     if c not in have_c and c.expiry >= day and i - v.index <= spec.fill_days
                     and abs(c.strike / spot - 1.0) <= spec.fill_moneyness]
             opts = sorted(real + fill, key=lambda o: _key((o.contract, None)))
@@ -372,10 +378,55 @@ def build_market(chains: pd.DataFrame, underlyings: Iterable[UnderlyingData], sp
 
 @dataclass(frozen=True, slots=True)
 class _Seen:
-    """De laatste echte quote van een contract: IV van DoltHub, spread en de dagindex."""
+    """De laatste echte quote van een contract: IV van DoltHub, spread, de dagindex en het
+    ATM-niveau van die dag (`_level`, None zonder bruikbare smile)."""
     iv: float
     spread: float
     index: int
+    level: float | None = None
+
+
+Smiles = dict[tuple[date, Right], list[tuple[float, float]]]
+
+LEVEL_DTE = 30   # het ATM-niveau van een dag: de expiratie die het dichtst bij 30 dagen ligt
+
+
+def _smiles(ivs: Mapping[OptionContract, tuple[float, float]]) -> Smiles:
+    """De `(strike, IV)`-paren van vandaag per (expiratie, soort), uit de echte quotes."""
+    out: Smiles = {}
+    for c, (iv, _) in ivs.items():
+        out.setdefault((c.expiry, c.right), []).append((c.strike, iv))
+    return out
+
+
+def _level(smiles: Smiles, spot: float, day: date) -> float | None:
+    """Het ATM-niveau van vandaag: de IV op de spot van de expiratie die het dichtst bij
+    `LEVEL_DTE` dagen ligt, gemiddeld over calls en puts. None zonder smile."""
+    if not smiles:
+        return None
+    expiry = min({e for e, _ in smiles}, key=lambda e: (abs((e - day).days - LEVEL_DTE), e))
+    vols = [v for r in Right if (v := interp_vol(smiles.get((expiry, r), []), spot))
+            is not None]
+    return sum(vols) / len(vols)
+
+
+def _day_iv(c: OptionContract, v: _Seen, smiles: Smiles, level: float | None) -> float:
+    """De IV voor een aangevuld contract, zo actueel als de keten van vandaag toelaat:
+
+    1. dezelfde expiratie en soort staan vandaag in de keten: lineair tussen de buren
+       (`interp_vol`), want de strikeset van DoltHub verandert elke dag;
+    2. anders, als er vandaag wel een keten is: de laatste IV van het contract, geschaald met
+       het ATM-niveau van vandaag tegen dat van de dag van die IV (`_level`);
+    3. zonder keten vandaag: de laatste IV van het contract.
+
+    Vroeger was het altijd 3, tot `fill_days` handelsdagen oud: een positie bleef dan op de
+    vol van weken terug staan terwijl de markt bewoog (red-team-rapport 2026-11-28)."""
+    same = interp_vol(smiles.get((c.expiry, c.right), []), c.strike)
+    if same is not None:
+        return same
+    if level is not None and v.level is not None:
+        return v.iv * level / v.level
+    return v.iv
 
 
 def _key(item: tuple[OptionContract, Any]) -> tuple[date, float, str]:
@@ -383,9 +434,12 @@ def _key(item: tuple[OptionContract, Any]) -> tuple[date, float, str]:
     return (c.expiry, c.strike, c.right.value)
 
 
-def _options(name: str, g: pd.DataFrame, ts: datetime, spec: DoltSpec,
-             seen: dict[OptionContract, _Seen], index: int) -> list[RawOption]:
+def _options(name: str, g: pd.DataFrame, ts: datetime, spec: DoltSpec
+             ) -> tuple[list[RawOption], dict[OptionContract, tuple[float, float]]]:
+    """De echte quotes van een dag, en per contract met een tweezijdige quote en een IV de
+    `(IV, spread)`."""
     out = []
+    ivs: dict[OptionContract, tuple[float, float]] = {}
     for r in g.itertuples(index=False):
         expiry = date.fromisoformat(str(r.expiration))
         if expiry < ts.date():
@@ -397,19 +451,20 @@ def _options(name: str, g: pd.DataFrame, ts: datetime, spec: DoltSpec,
         c = OptionContract(name, expiry, round(float(r.strike), 2), right)
         iv = _price(r.vol, 0.01)
         if iv is not None and bid is not None and ask is not None:
-            seen[c] = _Seen(iv, ask - bid, index)
+            ivs[c] = (iv, ask - bid)
         out.append(RawOption(c, Quote(bid, ask, ts, volume=spec.volume,
                                       open_interest=spec.open_interest)))
-    return out
+    return out, ivs
 
 
-def _fill(c: OptionContract, v: _Seen, spot: float, ts: datetime, carry: Carry) -> RawOption:
-    """Een aangevulde quote: QuantLib (BAW, of FD bij een dividend) op de koers van vandaag met de laatste IV en spread
-    van het contract. Volume en open interest 0: de filters laten hem niet toe voor een nieuwe
+def _fill(c: OptionContract, v: _Seen, spot: float, ts: datetime, carry: Carry,
+          iv: float) -> RawOption:
+    """Een aangevulde quote: QuantLib (BAW, of FD bij een dividend) op de koers van vandaag met
+    de IV van vandaag (`_day_iv`) en de laatste spread van het contract. Volume en open interest 0: de filters laten hem niet toe voor een nieuwe
     entry, alleen een open positie (die de filters omzeilt) kan erop waarderen en sluiten."""
     start = scaled_time(ts, c.expiry).eval_date      # hetzelfde venster als de pricer
     method = Method.FD if carry.dividends_in(start, c.expiry) else Method.BAW
-    theo = price(OptionInputs(spot, c.strike, c.right, c.expiry, ts, carry), v.iv, method)
+    theo = price(OptionInputs(spot, c.strike, c.right, c.expiry, ts, carry), iv, method)
     half = 0.5 * max(v.spread, 0.01)
     bid = max(round(theo - half, 2), 0.0)
     ask = max(round(theo + half, 2), round(bid + 0.01, 2))

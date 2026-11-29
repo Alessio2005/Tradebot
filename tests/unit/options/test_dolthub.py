@@ -277,6 +277,56 @@ def test_a_fill_with_a_dividend_in_its_life_prices_with_fd():
     assert m.events["SPY"].dividends == div
 
 
+def _fill_mid(m, day, strike=100.0, right=Right.PUT, expiry=date(2023, 1, 27)):
+    o = next(o for o in m.snapshots[DAYS.index(day)].options
+             if o.contract.right is right and o.contract.strike == strike
+             and o.contract.expiry == expiry)
+    assert o.quote.open_interest == 0                        # aangevuld, geen echte quote
+    return o.quote.mid
+
+
+def test_a_fill_uses_the_smile_of_today_not_the_old_iv():
+    """Regressie (red-team 2026-11-28): een aangevuld contract stond tot 60 dagen op zijn laatste
+    DoltHub-IV. Staat dezelfde expiratie vandaag met andere strikes in de keten, dan komt de IV
+    uit die strikes."""
+    def tue(vol):
+        return [row("2023-01-10", "SPY", "2023-01-27", k, cp, "1.00", "1.10", vol=vol)
+                for k in (97.5, 102.5) for cp in ("Call", "Put")]
+    calm = build_market(frame(chain_rows("2023-01-09") + tue(0.25)),
+                        [UnderlyingData("SPY", bars())], SPEC)
+    panic = build_market(frame(chain_rows("2023-01-09") + tue(0.60)),
+                         [UnderlyingData("SPY", bars())], SPEC)
+    assert _fill_mid(panic, DAYS[1]) > 2 * _fill_mid(calm, DAYS[1])
+
+
+def test_a_fill_without_its_expiry_today_follows_the_atm_level():
+    def tue(vol):
+        return [row("2023-01-10", "SPY", "2023-02-17", k, cp, "1.00", "1.10", vol=vol)
+                for k in (95, 100, 105) for cp in ("Call", "Put")]
+    calm = build_market(frame(chain_rows("2023-01-09") + tue(0.25)),
+                        [UnderlyingData("SPY", bars())], SPEC)
+    panic = build_market(frame(chain_rows("2023-01-09") + tue(0.50)),
+                         [UnderlyingData("SPY", bars())], SPEC)
+    assert _fill_mid(panic, DAYS[1]) > 1.5 * _fill_mid(calm, DAYS[1])
+    # Zonder keten vandaag (woensdag): de laatste IV van het contract (maandag), zoals vroeger.
+    assert _fill_mid(panic, DAYS[2]) == _fill_mid(calm, DAYS[2])
+
+
+def test_day_iv_picks_the_smile_then_the_level_then_the_old_iv():
+    c = dh.OptionContract("SPY", date(2023, 1, 27), 100.0, Right.PUT)
+    seen = dh._Seen(0.20, 0.1, 0, level=0.25)
+    smile = {(c.expiry, Right.PUT): [(95.0, 0.30), (105.0, 0.20)]}
+    assert dh._day_iv(c, seen, smile, 0.5) == pytest.approx(0.25)
+    assert dh._day_iv(c, seen, {}, 0.5) == pytest.approx(0.40)
+    assert dh._day_iv(c, seen, {}, None) == 0.20
+    assert dh._day_iv(c, dh._Seen(0.20, 0.1, 0), {}, 0.5) == 0.20
+    assert dh._level({}, 100.0, date(2023, 1, 9)) is None
+    two = {(date(2023, 1, 13), Right.CALL): [(100.0, 0.9)],
+           (date(2023, 2, 10), Right.CALL): [(100.0, 0.2)],
+           (date(2023, 2, 10), Right.PUT): [(100.0, 0.4)]}
+    assert dh._level(two, 100.0, date(2023, 1, 9)) == pytest.approx(0.3)
+
+
 def test_build_market_needs_a_name_with_chains_and_trading_days():
     with pytest.raises(DataContractError, match="geen onderliggende"):
         build_market(frame(chain_rows("2023-01-09", "QQQ")), [UnderlyingData("SPY", bars())],
@@ -337,6 +387,7 @@ def test_replay_on_a_dolthub_market_reports_buy_and_hold(tmp_path):
     out = asyncio.run(run_replay(CFG, m, tmp_path))
     rec = json.loads((tmp_path / "summary.json").read_text())
     assert rec["buy_hold"]["symbol"] == "SPY" and out.buy_hold["end_equity"] == 25000.0
+    assert rec["marks"] == out.marks and all(v > 0 for v in out.marks.values())
     assert rec["buy_hold"]["total_return"] == 0.0
 
 
