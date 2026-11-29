@@ -28,7 +28,7 @@ from tradebot.options.data.dolthub import (
 )
 from tradebot.options.data.store import read_market, write_market
 from tradebot.options.engine.replay import replay_config, run_replay
-from tradebot.options.engine.report import buy_and_hold
+from tradebot.options.engine.report import buy_and_hold, core_overlay
 from tradebot.options.rates import CashDividend
 from tradebot.utils.failfast import DataContractError
 
@@ -379,6 +379,41 @@ def test_buy_and_hold_counts_dividends_as_cash():
     res = buy_and_hold(b, (CashDividend(days[1], 1.0),), days, 1000.0, "SPY")
     assert res["symbol"] == "SPY" and res["end_equity"] == pytest.approx(1000.0)
     assert res["total_return"] == pytest.approx(0.0) and res["max_drawdown"] > 0.0
+
+
+def test_core_overlay_holds_the_core_adds_the_options_pnl_and_rebalances():
+    days = DAYS[:4]
+    b = bars(days=days)
+    b["close"] = [100.0, 100.0, 150.0, 150.0]
+    iso = [d.isoformat() for d in days]
+    # Optieboek: +100 op dag 2, daarna geen waarde meer (de laatste geldt).
+    overlay = {iso[0]: 1000.0, iso[1]: 1100.0}
+    res = core_overlay(b, (CashDividend(days[1], 1.0),), days, 1000.0, overlay, 0.8, 0.10,
+                       0.0, "SPY")
+    # Dag 2: 8 aandelen × 100 + 200 kas + 8 dividend + 100 optie-P&L = 1108.
+    assert res["equity"][1] == pytest.approx(1108.0)
+    # Dag 3: kern 1200 van 1508 = 79,6 %: binnen de band, geen herbalancering.
+    assert res["equity"][2] == pytest.approx(1508.0) and res["rebalances"] == 0
+    flat = {iso[0]: 1000.0}
+    tight = core_overlay(b, (), days, 1000.0, flat, 0.5, 0.01, 10.0, "SPY")
+    # Dag 3: kern 750 van 1250 = 60 %: terug naar 625, met 10 bp op de verkochte 125.
+    assert tight["rebalances"] == 1
+    assert tight["end_equity"] == pytest.approx(1250.0 - 0.125, abs=0.01)
+    assert res["symbol"] == "SPY" and res["target_frac"] == 0.8
+    broke = core_overlay(b, (), days, 1000.0, {iso[0]: 1000.0, iso[1]: -5000.0}, 0.8, 0.1, 0.0,
+                         "SPY")
+    assert broke["rebalances"] == 0 and broke["end_equity"] < 0   # niets te herbalanceren
+
+
+def test_a_replay_with_a_core_reports_it(tmp_path):
+    m = build_market(frame(chain_rows("2023-01-09")), [UnderlyingData("SPY", bars())],
+                     dataclasses.replace(SPEC, end=date(2023, 1, 11)))
+    cfg = CFG.model_copy(update={"core": CFG.core.model_copy(update={"enabled": True})})
+    out = asyncio.run(run_replay(cfg, m, tmp_path))
+    assert out.core is not None and out.core["end_equity"] == pytest.approx(25000.0)
+    other = CFG.model_copy(update={"core": CFG.core.model_copy(update={"enabled": True,
+                                                                         "symbol": "QQQ"})})
+    assert asyncio.run(run_replay(other, m, tmp_path / "b")).core is None
 
 
 def test_replay_on_a_dolthub_market_reports_buy_and_hold(tmp_path):

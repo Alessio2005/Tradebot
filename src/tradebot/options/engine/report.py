@@ -35,8 +35,8 @@ import pandas as pd
 
 from ..positions import MULTIPLIER
 
-__all__ = ["BookStats", "ReplayStats", "StrategyStats", "book_stats", "buy_and_hold", "replay_stats",
-           "strategy_stats"]
+__all__ = ["BookStats", "ReplayStats", "StrategyStats", "book_stats", "buy_and_hold",
+           "core_overlay", "replay_stats", "strategy_stats"]
 
 TRADING_DAYS = 252
 #: Journal-events die een optieleg afrekenen; `settle_usd` is de waarde van die afrekening.
@@ -163,4 +163,40 @@ def buy_and_hold(bars: pd.DataFrame, dividends: Sequence[Any], days: Sequence[An
         cash += shares * paid.get(d, 0.0)
         equity.append(shares * float(close.loc[pd.Timestamp(d)]) + cash)
     return {"symbol": symbol, "end_equity": round(equity[-1], 2),
+            **book_stats(equity).as_record()}
+
+
+def core_overlay(bars: pd.DataFrame, dividends: Sequence[Any], days: Sequence[Any],
+                 capital: float, overlay: Mapping[str, float], target_frac: float,
+                 band: float, cost_bps: float, symbol: str) -> dict[str, Any]:
+    """Kern plus optieboek in één rekening (blauwdruk 2026-11-29).
+
+    Dag 0: `target_frac` × kapitaal in `symbol` tegen de slotkoers, de rest kas. Elke dag:
+    kern = aandelen × slot, dividend als kas op de ex-datum, en de P&L van het optieboek is
+    `overlay[dag] − kapitaal` (de replay sizet op hetzelfde kapitaal; zonder waarde die dag
+    geldt de laatste). Wijkt de kern meer dan `band` (relatief) af van `target_frac` × totaal,
+    dan herbalanceert hij naar het doel tegen het slot, met `cost_bps` op het verhandelde
+    bedrag. Geen rente op kas, geen margerente: de kern is betaald, het optieboek gebruikt de
+    marge van de kas."""
+    close = bars["close"]
+    paid = {d.ex_date: float(d.amount) for d in dividends}
+    px0 = float(close.loc[pd.Timestamp(days[0])])
+    shares = target_frac * capital / px0
+    cash = capital - shares * px0
+    last_overlay, equity, rebalances = capital, [capital], 0
+    for d in days:
+        px = float(close.loc[pd.Timestamp(d)])
+        cash += shares * paid.get(d, 0.0)
+        last_overlay = overlay.get(d.isoformat(), last_overlay)
+        total = shares * px + cash + last_overlay - capital
+        want = target_frac * total
+        if total > 0 and abs(shares * px / want - 1.0) > band:
+            trade = want - shares * px
+            cash -= trade + abs(trade) * cost_bps / 1e4
+            shares = want / px
+            rebalances += 1
+            total = shares * px + cash + last_overlay - capital
+        equity.append(total)
+    return {"symbol": symbol, "target_frac": target_frac, "end_equity": round(equity[-1], 2),
+            "rebalances": rebalances, "equity": [round(x, 2) for x in equity[1:]],
             **book_stats(equity).as_record()}

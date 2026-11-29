@@ -134,6 +134,8 @@ def test_the_alpha_core_profile_is_the_tested_spy_put_spread_and_nothing_else():
     assert (cs.take_profit_frac, cs.stop_loss_multiple_credit, cs.close_dte) == (0.5, 2.0, 21)
     assert (cs.max_open_per_underlying, cs.entry_spacing_days, cs.iv_condition) == (3, 7, "any")
     assert cfg.universe.underlyings == ("SPY",)
+    assert (cfg.core.enabled, cfg.core.symbol, cfg.core.target_frac) == (True, "SPY", 0.8)
+    assert not load_options_config().core.enabled
     allowed = alpha["vol_regime"]["allowed"]
     assert allowed["stress"] == [] and cfg.vol_regime.allowed is not None
     assert all(allowed[r] == ["credit_spread"] for r in ("rich", "normal", "cheap", "unknown"))

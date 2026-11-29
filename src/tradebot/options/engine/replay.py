@@ -11,6 +11,7 @@ Het universum wordt de namen uit de markt, met beta 1,0 voor elke naam die de co
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -22,7 +23,7 @@ from ..data.feed import ReplayFeed
 from ..data.store import Market
 from ..execution.paper import PaperBroker
 from ..strategies.common import parse_time
-from .report import ReplayStats, buy_and_hold, replay_stats
+from .report import ReplayStats, buy_and_hold, core_overlay, replay_stats
 from .service import Engine, Paths
 from .state import EngineState
 
@@ -45,6 +46,7 @@ class ReplayResult:
     stats: ReplayStats
     buy_hold: dict[str, Any] | None = None   # SPY kopen en houden over dezelfde dagen
     marks: dict[str, int] | None = None      # waarderingen per bron (`PaperBroker._leg_price`)
+    core: dict[str, Any] | None = None       # kern + optieboek (`cfg.core`, `core_overlay`)
 
     def as_record(self) -> dict[str, Any]:
         return {"start_equity": self.start_equity, "end_equity": round(self.end_equity, 2),
@@ -54,7 +56,7 @@ class ReplayResult:
                 "open_short_legs_past_expiry": self.open_short_legs_past_expiry,
                 "halted": self.halted, "journal": str(self.journal),
                 "stats": self.stats.as_record(), "buy_hold": self.buy_hold,
-                "marks": self.marks}
+                "marks": self.marks, "core": self.core}
 
 
 def replay_config(cfg: OptionsConfig, market: Market) -> OptionsConfig:
@@ -123,7 +125,8 @@ async def run_replay(cfg: OptionsConfig, market: Market, out: Path) -> ReplayRes
                        engine.paths.journal,
                        replay_stats(rows, cfg.account.capital_usd, state.equity),
                        _buy_hold(market, cfg.account.capital_usd),
-                       dict(sorted(broker.mark_sources.items())))
+                       dict(sorted(broker.mark_sources.items())),
+                       _core(market, cfg, state.equity))
     (out / "summary.json").write_text(json.dumps(res.as_record(), indent=1, sort_keys=True),
                                       encoding="utf-8")
     return res
@@ -135,6 +138,17 @@ def _buy_hold(market: Market, capital: float, symbol: str = "SPY") -> dict[str, 
     ev = market.events.get(symbol)
     return buy_and_hold(market.bars[symbol], ev.dividends if ev is not None else (),
                         market.days, capital, symbol)
+
+
+def _core(market: Market, cfg: OptionsConfig,
+          equity: Sequence[tuple[str, float]]) -> dict[str, Any] | None:
+    c = cfg.core
+    if not c.enabled or c.symbol not in market.bars:
+        return None
+    ev = market.events.get(c.symbol)
+    return core_overlay(market.bars[c.symbol], ev.dividends if ev is not None else (),
+                        market.days, cfg.account.capital_usd, dict(equity), c.target_frac,
+                        c.rebalance_band, c.cost_bps, c.symbol)
 
 
 def broker_equity(state: EngineState, cfg: OptionsConfig) -> float:

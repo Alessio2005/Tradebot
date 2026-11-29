@@ -8,6 +8,7 @@
 #   4 %: één spread van 4 % (±1.700 USD max verlies op SPY 2026) past niet in 5 % van 25k;
 # * geen IV-, regime- of theta-poort (die voorspelden niets); de enige rem is RV5/RV20 ≥ 1,5
 #   (STRESS), en backwardation staat uit;
+# * de kern (sectie `core`, onderaan) telt alleen in de replay-uitkomst, niet in de engine;
 # * 5 % max verlies per tranche, en de risicogrenzen per onderliggende en per scenario zo
 #   ruim dat drie tranches passen (3 × 5 % = 15 %).
 #
@@ -311,3 +312,13 @@ hedging:
   band_shares: 20
   max_notional_frac: 0.5
   interval_seconds: 300
+
+# De aandelenkern (blauwdruk): 80 % van de equity in de S&P 500, herbalanceren bij meer dan
+# 10 % afwijking. De bot handelt de kern NIET; de replay rekent hem uit de SPY-slotkoersen bij
+# (`summary.json`, `core`). In paper/live houdt de eigenaar hem zelf aan (UCITS-ETF).
+core:
+  enabled: true
+  symbol: SPY
+  target_frac: 0.80
+  rebalance_band: 0.10
+  cost_bps: 2.0

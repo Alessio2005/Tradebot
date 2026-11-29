@@ -523,6 +523,19 @@ class HedgingConfig(StrictModel):
     interval_seconds: Annotated[float, Field(gt=0.0, le=86400.0)] = 300.0
 
 
+class CoreConfig(StrictModel):
+    """De aandelenkern naast het optieboek (blauwdruk 2026-11-29). De bot handelt hem NIET: in
+    replay rekent `engine.report.core_overlay` de kern uit de slotkoersen van `symbol` erbij
+    (in paper/live houdt de eigenaar hem zelf aan, bv. een UCITS S&P 500-ETF). Zo ligt het
+    risico van de kern niet in de optie-engine en blijven diens grenzen voor het optieboek."""
+
+    enabled: bool = False
+    symbol: str = "SPY"
+    target_frac: Fraction = 0.80               # deel van de totale equity in de kern
+    rebalance_band: Fraction = 0.10            # herbalanceren bij |kern/doel − 1| > dit
+    cost_bps: Annotated[float, Field(ge=0.0, le=100.0)] = 2.0   # per herbalancering, op het bedrag
+
+
 class OptionsConfig(StrictModel):
     universe: UniverseConfig
     filters: FilterConfig
@@ -539,6 +552,7 @@ class OptionsConfig(StrictModel):
     theta_harvest: ThetaHarvestConfig = ThetaHarvestConfig()
     relative_value: RelativeValueConfig = RelativeValueConfig()
     hedging: HedgingConfig = HedgingConfig()
+    core: CoreConfig = CoreConfig()
 
     @model_validator(mode="after")
     def _market_underlying(self) -> OptionsConfig:
