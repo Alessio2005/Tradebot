@@ -44,6 +44,7 @@ class IVCondition(StrEnum):
     HIGH = "high"            # IVR ≥ 30
     LOW = "low"              # IVR ≤ 30
     VERY_LOW = "very_low"    # IVR ≤ 20
+    ANY = "any"              # geen IV-voorwaarde (red-team 2026-11-28: IVR voorspelt niets)
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,7 +157,10 @@ class IVMetrics:
 
 def check_iv_condition(m: IVMetrics, cond: IVCondition,
                        cfg: IVRuleSettings) -> tuple[bool, bool]:
-    """(voldaan, vervangende regel gebruikt). Zonder IVR en zonder terugval: niet voldaan."""
+    """(voldaan, vervangende regel gebruikt). Zonder IVR en zonder terugval: niet voldaan.
+    `ANY` is altijd voldaan, ook zonder IV."""
+    if cond is IVCondition.ANY:
+        return True, False
     if m.status is IVRStatus.OK and m.ivr is not None:
         if cond is IVCondition.HIGH:
             return m.ivr >= cfg.high_ivr, False

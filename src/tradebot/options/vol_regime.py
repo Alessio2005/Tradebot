@@ -18,6 +18,7 @@ Drie vragen, elk met een vaste regel (geen training, geen fit op historische dat
 
    | Regime    | Regel                                                                  |
    |-----------|------------------------------------------------------------------------|
+   | STRESS    | geen ATM-IV, wel een vol-schok (RV kort / RV middel ≥ `stress_rv_expansion`) |
    | UNKNOWN   | geen ATM-IV of geen RV-verwachting                                     |
    | STRESS    | backwardation (IV60 − IV30 ≤ `stress_term_slope`) of een vol-schok       |
    |           | (RV kort / RV middel ≥ `stress_rv_expansion`)                          |
@@ -174,6 +175,10 @@ def classify(atm_iv: float | None, rv: RVForecast | None, term_slope: float | No
     def state(regime: VolRegime, reason: str) -> VolState:
         return VolState(regime, atm_iv, rv, term_slope, reason, s.tenor_days)
 
+    if atm_iv is None and rv is not None and rv.expansion >= s.stress_rv_expansion:
+        # Een vol-schok blijft een vol-schok zonder ATM-IV: anders zou een ontbrekende IV de
+        # rem (RV5/RV20) juist op de slechtste dagen uitzetten (blauwdruk 2026-11-29).
+        return state(VolRegime.STRESS, "rv_expansion")
     if atm_iv is None or rv is None:
         return state(VolRegime.UNKNOWN, "no_iv" if atm_iv is None else "no_rv")
     if term_slope is not None and term_slope <= s.stress_term_slope:

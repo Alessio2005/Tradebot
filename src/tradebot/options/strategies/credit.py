@@ -42,6 +42,7 @@ from ..positions import (
     Candidate,
     LegIntent,
     MarketState,
+    PositionStatus,
     StrategyPosition,
     Trend,
     Urgency,
@@ -123,6 +124,29 @@ def _spread(chain: Chain, short: PricedOption, widths: range, min_frac: float,
     return None if best is None else best[1:]
 
 
+def _spread_at(chain: Chain, short: PricedOption, width: float, min_frac: float
+               ) -> tuple[tuple[LegIntent, ...], float, float] | None:
+    """De spread met de long strike het dichtst bij `width` USD verder OTM dan `short` (dezelfde
+    expiratie en soort; bij gelijke afstand de smalste), als hij credit ≥ `min_frac` × breedte
+    haalt. Zo is de breedte een vaste fractie van de spot, ook als de strikeset van dag tot dag
+    verschilt (DoltHub)."""
+    c = short.contract
+    sign = -1.0 if c.right is Right.PUT else 1.0
+    target = c.strike + sign * width
+    longs = [o for o in chain.by_expiry(c.expiry, c.right)
+             if sign * (o.contract.strike - c.strike) > 0]
+    if not longs:
+        return None
+    long = min(longs, key=lambda o: (abs(o.contract.strike - target),
+                                     abs(o.contract.strike - c.strike)))
+    legs = (LegIntent(c, -1), LegIntent(long.contract, 1))
+    m = mark(chain, legs)
+    w = abs(c.strike - long.contract.strike)
+    if m is None or not min_frac * w <= -m < w:
+        return None
+    return legs, -m, w
+
+
 class CreditSpread:
     name = "credit_spread"
 
@@ -133,9 +157,9 @@ class CreditSpread:
         cfg, out = self.cfg, []
         for und in sorted(market.chains):
             chain, trend = market.chains[und], market.trend.get(und)
-            if trend not in (Trend.UP, Trend.DOWN):
+            right = self._right(trend)
+            if right is None or self._laddered_out(book, und, market):
                 continue
-            right = Right.PUT if trend is Trend.UP else Right.CALL
             expiry = pick_expiry(chain, *cfg.dte, market.today)
             if expiry is None or entry_blockers(market, und, expiry, self.rules):
                 continue
@@ -144,9 +168,13 @@ class CreditSpread:
                                     cfg.short_delta)
             if not ok or short is None:
                 continue
-            found = _spread(chain, short, range(cfg.wing_width_strikes[0],
-                                                cfg.wing_width_strikes[1] + 1),
-                            cfg.min_credit_frac_width, 4 * self.rules.commission_per_contract / MULTIPLIER)
+            cost = 4 * self.rules.commission_per_contract / MULTIPLIER
+            found = (_spread(chain, short, range(cfg.wing_width_strikes[0],
+                                                 cfg.wing_width_strikes[1] + 1),
+                             cfg.min_credit_frac_width, cost)
+                     if cfg.wing_width_frac_spot is None else
+                     _spread_at(chain, short, cfg.wing_width_frac_spot * chain.spot,
+                                cfg.min_credit_frac_width))
             if found is None:
                 continue
             legs, credit, width = found
@@ -162,10 +190,33 @@ class CreditSpread:
             kind = "bull_put" if right is Right.PUT else "bear_call"
             out.append(Candidate(self.name, und, legs, units, credit, loss_unit * units,
                                  credit / (width - credit),
-                                 (f"trend:{trend.value}", kind, iv_trace,
+                                 (f"trend:{trend.value if trend else 'none'}", kind, iv_trace,
                                   f"dte:{dte(expiry, market.today)}", f"width:{width:g}",
                                   *vrp_trace)))
         return sorted(out, key=lambda c: (-c.rank_score, c.underlying))
+
+    def _right(self, trend: Trend | None) -> Right | None:
+        """De kant van de spread (`side`), of None: bij `trend` zonder trend UP of DOWN."""
+        side = self.cfg.side
+        if side == "put":
+            return Right.PUT
+        if side == "call":
+            return Right.CALL
+        if trend not in (Trend.UP, Trend.DOWN):
+            return None
+        return Right.PUT if trend is Trend.UP else Right.CALL
+
+    def _laddered_out(self, book: Book, und: str, market: MarketState) -> bool:
+        """True als `max_open_per_underlying` of `entry_spacing_days` een nieuwe entry op `und`
+        tegenhoudt. Lopende entries tellen mee als open positie."""
+        mine = [p for p in (*book.positions, *book.pending_entries)
+                if p.strategy == self.name and p.underlying == und
+                and p.status is not PositionStatus.CLOSED]
+        cap, gap = self.cfg.max_open_per_underlying, self.cfg.entry_spacing_days
+        if cap is not None and len(mine) >= cap:
+            return True
+        return gap is not None and any(
+            (market.today - p.opened_at.date()).days < gap for p in mine)
 
     def manage(self, pos: StrategyPosition, market: MarketState) -> list[Action]:
         c = self.cfg

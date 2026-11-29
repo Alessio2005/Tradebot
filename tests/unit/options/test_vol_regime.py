@@ -85,6 +85,7 @@ def test_a_vol_shock_shows_as_expansion():
 
 @pytest.mark.parametrize("atm, rv, slope, regime, reason", [
     (None, fc(), 0.01, VolRegime.UNKNOWN, "no_iv"),
+    (None, fc(short=0.40, mid=0.20), None, VolRegime.STRESS, "rv_expansion"),  # rem zonder IV
     (0.25, None, 0.01, VolRegime.UNKNOWN, "no_rv"),
     (0.40, fc(), -0.03, VolRegime.STRESS, "backwardation"),
     (0.40, fc(short=0.40, mid=0.20), 0.01, VolRegime.STRESS, "rv_expansion"),

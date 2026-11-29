@@ -150,7 +150,7 @@ class IVMetricsConfig(StrictModel):
 Delta = Annotated[float, Field(gt=0.0, lt=1.0)]
 Days = Annotated[int, Field(ge=0, le=730)]
 Multiple = Annotated[float, Field(gt=0.0, le=20.0)]
-IVConditionName = Literal["high", "low", "very_low"]
+IVConditionName = Literal["high", "low", "very_low", "any"]
 ClockTime = Annotated[str, Field(pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")]
 
 
@@ -185,10 +185,20 @@ class CreditSpreadConfig(_Strategy):
     iv_condition: IVConditionName = "high"
     take_profit_frac: Fraction = 0.50
     stop_loss_multiple_credit: Multiple = 2.0
-    itm_stop_frac: Fraction = 0.01
+    itm_stop_frac: Fraction | None = 0.01    # None = uit
     close_dte: Days = 21
     min_vrp_ratio: Ratio | None = None       # None = uit; aanbevolen 1,10
     short_delta_exit: Delta | None = None    # None = uit; aanbevolen 0,40
+    # Welke kant: `trend` = bull put bij UP en bear call bij DOWN (zoals altijd); `put` = altijd
+    # een bull put, ook zonder trend; `call` = altijd een bear call.
+    side: Literal["trend", "put", "call"] = "trend"
+    # Breedte als fractie van de spot (de long strike het dichtst bij short − frac × spot, aan
+    # de OTM-kant); None = de strikes in `wing_width_strikes` (zoals altijd).
+    wing_width_frac_spot: Fraction | None = None
+    # Hoogstens zoveel open posities van deze strategie per onderliggende (None = geen grens),
+    # en minstens zoveel kalenderdagen tussen twee entries op dezelfde onderliggende (laddering).
+    max_open_per_underlying: Annotated[int, Field(ge=1)] | None = None
+    entry_spacing_days: Annotated[int, Field(ge=1)] | None = None
 
 
 class IronCondorConfig(_Strategy):

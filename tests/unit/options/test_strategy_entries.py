@@ -90,6 +90,59 @@ def test_credit_spread_skips(strategy, m):
     assert strategy().scan(m(), Book()) == []
 
 
+def test_credit_spread_side_put_ignores_the_trend_and_any_skips_the_iv_rule():
+    """Blauwdruk 2026-11-29: alleen de bull put, ook zonder trend en zonder IV-voorwaarde
+    (red-team: trend en IVR voorspellen de uitkomst niet)."""
+    for t in (Trend.FLAT, Trend.DOWN, None):
+        m = market(iv=LOW_IV, trend=Trend.FLAT)
+        m = dataclasses.replace(m, trend={} if t is None else {"TST": t},
+                                iv={} if t is None else m.iv)
+        (c,) = cs(side="put", iv_condition="any").scan(m, Book())
+        assert legs_of(c)[0][2] is Right.PUT and "iv:any" in c.rule_trace
+    (bear,) = cs(side="call").scan(market(trend=Trend.UP), Book())
+    assert legs_of(bear)[0][2] is Right.CALL
+    assert cs().scan(dataclasses.replace(market(), trend={}), Book()) == []
+    assert "trend:none" in cs(side="put").scan(dataclasses.replace(market(), trend={}),
+                                                Book())[0].rule_trace
+
+
+def test_credit_spread_width_as_a_fraction_of_spot():
+    (c,) = cs(wing_width_frac_spot=0.03, min_credit_frac_width=0.05).scan(market(trend=Trend.UP), Book())
+    (short, long_) = legs_of(c)
+    assert short[1] - long_[1] == pytest.approx(3.0) and "width:3" in c.rule_trace
+    # Bij gelijke afstand de smalste: 2,5 ligt even ver van 2 als van 3.
+    (half,) = cs(wing_width_frac_spot=0.025, min_credit_frac_width=0.05).scan(market(trend=Trend.UP), Book())
+    assert legs_of(half)[0][1] - legs_of(half)[1][1] == pytest.approx(2.0)
+    assert cs(wing_width_frac_spot=0.03, min_credit_frac_width=0.99).scan(
+        market(trend=Trend.UP), Book()) == []
+    lowest = make_chain(strikes=(95.0, 100.0, 105.0))
+    assert cs(wing_width_frac_spot=0.03, short_delta=(0.01, 0.99), min_credit_frac_width=0.0,
+              short_delta_target=0.01).scan(market(lowest, trend=Trend.UP), Book()) == []
+
+
+def test_credit_spread_laddering_caps_open_positions_and_spaces_entries():
+    (c,) = cs().scan(market(trend=Trend.UP), Book())
+    week_ago = open_position(c, NOW - timedelta(days=7), "a")
+    today = open_position(c, NOW, "b")
+    closed = open_position(c, NOW, "c", status=PositionStatus.CLOSED)
+    other = dataclasses.replace(open_position(c, NOW, "d"), strategy="iron_condor")
+    up = market(trend=Trend.UP)
+    assert cs(entry_spacing_days=7).scan(up, Book((week_ago, closed, other))) != []
+    assert cs(entry_spacing_days=7).scan(up, Book((today,))) == []
+    assert cs(entry_spacing_days=7).scan(up, Book(pending_entries=(today,))) == []
+    assert cs(max_open_per_underlying=2).scan(up, Book((week_ago,))) != []
+    assert cs(max_open_per_underlying=1).scan(up, Book((week_ago,))) == []
+
+
+def test_credit_spread_without_the_itm_stop():
+    (c,) = cs().scan(market(trend=Trend.UP), Book())
+    pos = open_position(c)
+    deep = market(cached_chain(spot=94.0), trend=Trend.UP)
+    wide = {"stop_loss_multiple_credit": 100.0}           # de stop mag niet eerst beslissen
+    assert [a.reason for a in cs(**wide).manage(pos, deep)] == ["short_itm"]
+    assert [a.reason for a in cs(itm_stop_frac=None, **wide).manage(pos, deep)] == []
+
+
 # --- iron condor ---------------------------------------------------------------------------
 
 def ic(**kw):

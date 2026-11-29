@@ -106,6 +106,13 @@ def test_without_ivr_and_without_fallback_nothing_is_met():
     assert check_iv_condition(no_ratio, IVCondition.HIGH, CFG) == (False, False)
 
 
+def test_any_is_always_met():
+    off = IVRuleSettings(fallback_enabled=False)
+    for m in (IVMetrics(0.2, 5.0, 5.0, IVRStatus.OK, 0.5),
+              IVMetrics(None, None, None, IVRStatus.INSUFFICIENT_HISTORY, None)):
+        assert check_iv_condition(m, IVCondition.ANY, off) == (True, False)
+
+
 def test_realized_vol_matches_the_generating_vol():
     rng = np.random.default_rng(7)
     n, steps = 400, 50
