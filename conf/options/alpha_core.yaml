@@ -3,12 +3,13 @@
 # Kopie van default.yaml met alleen deze wijzigingen (elk met de reden):
 # * universum alleen SPY: de toets per ETF (etf-toets.md) liet geen andere ETF door;
 # * alleen de credit spread, altijd de putkant (`side: put`), 35-65 DTE, short 0,20Δ (band
-#   0,15-0,25), breedte 4 % van spot, TP 50 %, SL 2× credit, sluiten op 21 DTE, max. 3 open en
-#   elke 7 dagen een tranche: de spec met edge uit het red-team-onderzoek;
+#   0,15-0,25), breedte 2 % van spot, TP 50 %, SL 2× credit, sluiten op 21 DTE, max. 3 open en
+#   elke 7 dagen een tranche: de spec met edge uit het red-team-onderzoek. Breedte 2 % en niet
+#   4 %: één spread van 4 % (±1.700 USD max verlies op SPY 2026) past niet in 5 % van 25k;
 # * geen IV-, regime- of theta-poort (die voorspelden niets); de enige rem is RV5/RV20 ≥ 1,5
 #   (STRESS), en backwardation staat uit;
-# * 4 % max verlies per tranche, en de risicogrenzen per onderliggende en per scenario zo
-#   ruim dat drie tranches passen (3 × 4 % = 12 %).
+# * 5 % max verlies per tranche, en de risicogrenzen per onderliggende en per scenario zo
+#   ruim dat drie tranches passen (3 × 5 % = 15 %).
 #
 # Was: conf/options/default.yaml — de strategie- en risicoconfig van de options-setup.
 #
@@ -87,7 +88,7 @@ strategies:
     short_delta: [0.15, 0.25]
     short_delta_target: 0.20
     wing_width_strikes: [1, 5]   # niet gebruikt: wing_width_frac_spot staat aan
-    wing_width_frac_spot: 0.04
+    wing_width_frac_spot: 0.02   # DoltHub: smaller bestaat niet (grove strikes); past bij 5 % per tranche
     min_credit_frac_width: 0.05
     iv_condition: any
     take_profit_frac: 0.50
@@ -230,7 +231,7 @@ relative_value:
   weight: 0.0                    # 0 = uit
 
 sizing:
-  max_loss_frac_capital: 0.04    # per tranche (blauwdruk: 4-5 %)
+  max_loss_frac_capital: 0.05    # per tranche (blauwdruk: 4-5 %); één SPY-spread van 2 % past
   ranking: credit_per_max_loss   # vast
   daily_risk_frac: null          # aan (bv. 0.005): eenheden ≤ floor(frac × kapitaal / σ_unit), σ_unit
                                  # de verwachte 1-dags P&L-σ per eenheid uit Δ, Γ, V (geen Greeks: 0)
@@ -242,7 +243,7 @@ risk:                            # detailontwerp 8; fracties van het kapitaal
   max_abs_beta_delta_frac: 0.30  # |beta-gewogen dollar-delta|
   max_vega_frac: 0.005           # |vega| in USD per volpunt
   max_gamma_loss_5pct_frac: 0.03 # verlies uit gamma bij 5 % beweging van SPY
-  max_loss_per_underlying_frac: 0.15   # drie tranches van 4 %
+  max_loss_per_underlying_frac: 0.15   # drie tranches van 5 %
   max_buying_power_frac: 0.50
   max_open_positions: 10
   max_new_positions_per_day: 3
@@ -251,7 +252,7 @@ risk:                            # detailontwerp 8; fracties van het kapitaal
   drawdown_halt_frac: 0.10            # HaltStore: alleen met de hand weer open
   scenario_spot: [-0.20, -0.10, -0.05, 0.05, 0.10, 0.20]
   scenario_vol_points: [-10, 0, 10, 20]
-  max_scenario_loss_frac: 0.15         # drie tranches van 4 %
+  max_scenario_loss_frac: 0.15         # drie tranches van 5 %
   allow_undefined_risk: false
   max_undefined_stress_loss_frac: 0.06  # som van het stressverlies (±20 % spot, min credit)
                                         # van alle undefined-risk posities plus de nieuwe

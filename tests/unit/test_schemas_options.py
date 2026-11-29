@@ -130,13 +130,13 @@ def test_the_alpha_core_profile_is_the_tested_spy_put_spread_and_nothing_else():
         ("risk", "max_scenario_loss_frac")}
     cs = cfg.strategies.credit_spread
     assert (cs.side, cs.dte, cs.short_delta_target, cs.wing_width_frac_spot) == (
-        "put", (35, 65), 0.20, 0.04)
+        "put", (35, 65), 0.20, 0.02)
     assert (cs.take_profit_frac, cs.stop_loss_multiple_credit, cs.close_dte) == (0.5, 2.0, 21)
     assert (cs.max_open_per_underlying, cs.entry_spacing_days, cs.iv_condition) == (3, 7, "any")
     assert cfg.universe.underlyings == ("SPY",)
     allowed = alpha["vol_regime"]["allowed"]
     assert allowed["stress"] == [] and cfg.vol_regime.allowed is not None
     assert all(allowed[r] == ["credit_spread"] for r in ("rich", "normal", "cheap", "unknown"))
-    # Drie tranches van 4 % passen binnen de grenzen per onderliggende en per scenario.
-    assert 3 * cfg.sizing.max_loss_frac_capital <= cfg.risk.max_loss_per_underlying_frac
-    assert 3 * cfg.sizing.max_loss_frac_capital <= cfg.risk.max_scenario_loss_frac
+    # Drie tranches van 5 % passen binnen de grenzen per onderliggende en per scenario.
+    assert 3 * cfg.sizing.max_loss_frac_capital <= cfg.risk.max_loss_per_underlying_frac + 1e-9
+    assert 3 * cfg.sizing.max_loss_frac_capital <= cfg.risk.max_scenario_loss_frac + 1e-9

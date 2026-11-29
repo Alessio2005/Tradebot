@@ -102,6 +102,11 @@ def test_combo_prices_and_the_walk():
     assert walk_limit(1.00, 1.01, 1, 0.01, 0.6) == WalkStep(1.01, False)
     assert walk_limit(1.00, 1.01, 2, 0.01, 0.6).done
     assert walk_limit(1.00, 1.005, 1, 0.01, 0.6).done
+    # Mid tussen twee ticks: de start ligt een halve tick in ons voordeel, dan mag de walk nog
+    # één tick verder (regressie: 495 exits in de nieuwe baseline, bv. een calendar op −2,335).
+    assert walk_limit(-2.335, -2.315, 0, 0.01, 0.6).limit == pytest.approx(-2.34)
+    assert walk_limit(-2.335, -2.315, 2, 0.01, 0.6) == WalkStep(pytest.approx(-2.32), False)
+    assert walk_limit(-2.335, -2.315, 3, 0.01, 0.6).done
     # Debit: begin onder mid en loop omhoog naar de ask.
     d0 = walk_limit(1.005, 1.03, 0, 0.01, 1.0)
     assert d0.limit == pytest.approx(1.0)

@@ -17,7 +17,8 @@ mid      = Σ ratio × mid_leg               (ratio + kopen, − verkopen)
 natural  = Σ ratio × (ask bij kopen, bid bij verkopen)
 limit_0  = mid, afgerond op de combo-tick in het voordeel van ons (de markt moet bewegen)
 limit_k  = limit_0 + k × tick × richting   (richting: naar natural)
-stop als |limit_k − mid| > max(max_concession × |natural − mid|, min(tick, |natural − mid|))
+stop als |limit_k − mid| > max(max_concession × |natural − mid|,
+                              min(|limit_0 − mid| + tick, |natural − mid|))
 ```
 
 Fair-value-anker (`execution.limit_anchor: fair`, alleen ENTRY; exits, STOP, ROLL en ADJUST
@@ -203,13 +204,16 @@ def walk_limit(mid: float, natural: float, step: int, tick: float,
                max_concession: float) -> WalkStep:
     """De limiet bij stap `step` (0 = mid), afgerond op `tick`."""
     direction = 1.0 if natural >= mid else -1.0
-    limit = round((_favourable(mid, tick, direction) + step * direction) * tick, 10)
+    start = _favourable(mid, tick, direction)
+    limit = round((start + step * direction) * tick, 10)
     spread = abs(natural - mid)
-    # Minstens één tick (nooit voorbij natural): bij een spread van één of twee ticks is
-    # `max_concession × spread` kleiner dan één tick, en dan werd een order al bij stap 1
-    # geannuleerd zonder ooit te kunnen vullen (811 van de 900 exits in de baseline-replay,
-    # red-team-rapport 2026-11-28).
-    allowed = max(max_concession * spread, min(tick, spread))
+    # Minstens één tick voorbij de startlimiet (nooit voorbij natural): bij een spread van een
+    # paar ticks is `max_concession × spread` kleiner dan dat, en dan werd een order al na
+    # stap 1 geannuleerd zonder ooit te kunnen vullen (811 van de 900 exits in de
+    # baseline-replay, red-team-rapport 2026-11-28). Vanaf de startlimiet, want die ligt bij een
+    # mid tussen twee ticks al een halve tick in ons voordeel (495 exits in de nieuwe baseline).
+    first = abs(start * tick - mid) + tick
+    allowed = max(max_concession * spread, min(first, spread))
     return WalkStep(limit, abs(limit - mid) > allowed + 1e-9 and step > 0)
 
 
