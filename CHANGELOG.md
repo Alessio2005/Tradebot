@@ -4,6 +4,58 @@
 > Bronnen: docs/TRUE_ALPHA_AUDIT_2026-06-08.md, docs/data_dictionary.md,
 > docs/WAVE_LOG.md, code-annotaties (AUDIT-tags in src/).
 
+## Profiel alpha_core: kern plus SPY-put-spread-overlay (2026-11-30)
+
+Stap 2-4 van de blauwdruk. Alleen in replay en paper; het profiel staat niet standaard aan.
+
+- **`conf/options/alpha_core.yaml`**: alleen de SPY-put-credit-spread uit het red-team-onderzoek
+  (35-65 DTE, short 0,15-0,25Δ met doel 0,20, breedte 2 % van spot, TP 50 %, SL 2× credit,
+  sluiten op 21 DTE), wekelijkse tranches (`entry_spacing_days: 7`, maximaal 3 open), 5 % max
+  verlies per tranche. Geen IV-filter (`iv_condition: any`): IV/RV voorspelde de uitkomst niet.
+  Andere strategieën uit. Alleen SPY: de per-ETF-toets liet zien dat geen andere DoltHub-ETF de
+  vooraf vastgelegde regel haalt (QQQ en IWM staan niet in DoltHub).
+- **Nieuwe velden in `CreditSpreadConfig`**: `side` (`trend`/`put`/`call`),
+  `wing_width_frac_spot`, `max_open_per_underlying`, `entry_spacing_days`; `itm_stop_frac` mag
+  `null` zijn. **`IVCondition.ANY`**. Standaardwaarden laten bestaande profielen ongemoeid.
+- **Rem**: zonder ATM-IV classificeert het regime nu STRESS als RV5/RV20 boven de drempel ligt
+  (vroeger UNKNOWN, en dan mocht de overlay wel openen).
+- **Kern** (`core` in de config, `report.core_overlay`): de replay rekent een SPY-kern
+  (standaard 80 %, rebalance bij 10 % afwijking, 2 bp kosten) naast het optieboek door. De bot
+  handelt de kern niet; dat blijft een UCITS-ETF of SPY bij de broker (besluit van Alessio).
+- **Price-walk, exits**: het plafond rondt naar boven af op het prijsraster en ligt minstens één
+  tick voorbij de startlimiet, nooit voorbij natural. Entries blijven streng. In de replay met
+  dit profiel: 0 exits geannuleerd op `max_concession` (was 811 van 900 in de baseline).
+
+Validatie 2019-02 t/m 2026-11 op echte DoltHub-ketens (25k, rapport in
+`redteam-2026-11-28/blauwdruk-validatie.md`): kern 80 % + overlay CAGR 14,2 % tegen SPY 14,3 %,
+max drawdown −28,1 % tegen −33,1 %. OOS 2023-2026: 16,1 % tegen 17,9 %, dus eis 1 (hogere CAGR
+én Calmar dan buy-and-hold) wordt **niet** gehaald. De overlay alleen: +2,5 %/jaar, OOS
++1,0 %/jaar. De RV5/RV20-rem maakt geen meetbaar verschil (controlegroep zonder rem: gelijk).
+Geen HALT, geen liquidatie in 2020 of 2022.
+
+## Replayfixes uit het red-team-onderzoek (2026-11-29)
+
+Stap 1 van de blauwdruk (red-team-rapport 2026-11-28, `rapport.md`): eerst de meetlat
+repareren, dan pas strategieën kiezen. Geen strategie- of risicoparameter veranderd.
+
+- **Een leg zonder quote is nooit meer 0 USD waard** (`PaperBroker._leg_price`). Vroeger
+  verdween een open optie zonder bruikbare quote uit de equity; op 2025-11-24 (AAPL 270C,
+  bid/ask NaN) gaf dat een valse drawdown-HALT die de rest van de run stillegde. Nu, in
+  volgorde: de mid; QuantLib met de vol van de andere strikes van dezelfde expiratie en soort
+  (`pricing/strike_interp.py`); de laatste mid, minstens intrinsiek; de intrinsieke waarde.
+- **`summary.json` telt de waarderingen per bron** (`marks`: `quote`, `filled`, `model`,
+  `last`, `intrinsic`). Zo is zichtbaar hoeveel van de uitkomst op echte quotes rust.
+- **Een aangevulde DoltHub-quote gebruikt de IV van vandaag** (`data/dolthub._day_iv`).
+  Vroeger stond een contract dat uit de keten viel tot 60 handelsdagen op zijn laatste IV,
+  ook als de markt intussen bewoog. Nu: dezelfde expiratie staat vandaag in de keten, dan
+  lineair tussen de strikes van vandaag; anders de oude IV geschaald met het ATM-niveau van
+  vandaag (de expiratie het dichtst bij 30 dagen); alleen zonder keten vandaag de oude IV.
+- **De price-walk geeft minstens één tick concessie** (`walk_limit`), nooit voorbij natural.
+  Bij een spread van één tick was `max_concession × spread` kleiner dan een tick: 811 van de
+  900 exits in de baseline-replay werden bij stap 1 geannuleerd zonder te kunnen vullen.
+- De HALT zelf is niet versoepeld: de oorzaak van de valse HALT is weg, en een echte
+  drawdown moet net zo snel stoppen als voorheen.
+
 ## Replay op echte DoltHub-optieketens; synthetische markt weg als replaybron (2026-11-27)
 
 Op verzoek van Alessio: de synthetische marktdata (TSTA/TSTB) is geen replay- of demobron meer.

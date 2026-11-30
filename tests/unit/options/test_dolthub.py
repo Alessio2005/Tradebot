@@ -28,7 +28,7 @@ from tradebot.options.data.dolthub import (
 )
 from tradebot.options.data.store import read_market, write_market
 from tradebot.options.engine.replay import replay_config, run_replay
-from tradebot.options.engine.report import buy_and_hold
+from tradebot.options.engine.report import buy_and_hold, core_overlay
 from tradebot.options.rates import CashDividend
 from tradebot.utils.failfast import DataContractError
 
@@ -277,6 +277,56 @@ def test_a_fill_with_a_dividend_in_its_life_prices_with_fd():
     assert m.events["SPY"].dividends == div
 
 
+def _fill_mid(m, day, strike=100.0, right=Right.PUT, expiry=date(2023, 1, 27)):
+    o = next(o for o in m.snapshots[DAYS.index(day)].options
+             if o.contract.right is right and o.contract.strike == strike
+             and o.contract.expiry == expiry)
+    assert o.quote.open_interest == 0                        # aangevuld, geen echte quote
+    return o.quote.mid
+
+
+def test_a_fill_uses_the_smile_of_today_not_the_old_iv():
+    """Regressie (red-team 2026-11-28): een aangevuld contract stond tot 60 dagen op zijn laatste
+    DoltHub-IV. Staat dezelfde expiratie vandaag met andere strikes in de keten, dan komt de IV
+    uit die strikes."""
+    def tue(vol):
+        return [row("2023-01-10", "SPY", "2023-01-27", k, cp, "1.00", "1.10", vol=vol)
+                for k in (97.5, 102.5) for cp in ("Call", "Put")]
+    calm = build_market(frame(chain_rows("2023-01-09") + tue(0.25)),
+                        [UnderlyingData("SPY", bars())], SPEC)
+    panic = build_market(frame(chain_rows("2023-01-09") + tue(0.60)),
+                         [UnderlyingData("SPY", bars())], SPEC)
+    assert _fill_mid(panic, DAYS[1]) > 2 * _fill_mid(calm, DAYS[1])
+
+
+def test_a_fill_without_its_expiry_today_follows_the_atm_level():
+    def tue(vol):
+        return [row("2023-01-10", "SPY", "2023-02-17", k, cp, "1.00", "1.10", vol=vol)
+                for k in (95, 100, 105) for cp in ("Call", "Put")]
+    calm = build_market(frame(chain_rows("2023-01-09") + tue(0.25)),
+                        [UnderlyingData("SPY", bars())], SPEC)
+    panic = build_market(frame(chain_rows("2023-01-09") + tue(0.50)),
+                         [UnderlyingData("SPY", bars())], SPEC)
+    assert _fill_mid(panic, DAYS[1]) > 1.5 * _fill_mid(calm, DAYS[1])
+    # Zonder keten vandaag (woensdag): de laatste IV van het contract (maandag), zoals vroeger.
+    assert _fill_mid(panic, DAYS[2]) == _fill_mid(calm, DAYS[2])
+
+
+def test_day_iv_picks_the_smile_then_the_level_then_the_old_iv():
+    c = dh.OptionContract("SPY", date(2023, 1, 27), 100.0, Right.PUT)
+    seen = dh._Seen(0.20, 0.1, 0, level=0.25)
+    smile = {(c.expiry, Right.PUT): [(95.0, 0.30), (105.0, 0.20)]}
+    assert dh._day_iv(c, seen, smile, 0.5) == pytest.approx(0.25)
+    assert dh._day_iv(c, seen, {}, 0.5) == pytest.approx(0.40)
+    assert dh._day_iv(c, seen, {}, None) == 0.20
+    assert dh._day_iv(c, dh._Seen(0.20, 0.1, 0), {}, 0.5) == 0.20
+    assert dh._level({}, 100.0, date(2023, 1, 9)) is None
+    two = {(date(2023, 1, 13), Right.CALL): [(100.0, 0.9)],
+           (date(2023, 2, 10), Right.CALL): [(100.0, 0.2)],
+           (date(2023, 2, 10), Right.PUT): [(100.0, 0.4)]}
+    assert dh._level(two, 100.0, date(2023, 1, 9)) == pytest.approx(0.3)
+
+
 def test_build_market_needs_a_name_with_chains_and_trading_days():
     with pytest.raises(DataContractError, match="geen onderliggende"):
         build_market(frame(chain_rows("2023-01-09", "QQQ")), [UnderlyingData("SPY", bars())],
@@ -331,12 +381,48 @@ def test_buy_and_hold_counts_dividends_as_cash():
     assert res["total_return"] == pytest.approx(0.0) and res["max_drawdown"] > 0.0
 
 
+def test_core_overlay_holds_the_core_adds_the_options_pnl_and_rebalances():
+    days = DAYS[:4]
+    b = bars(days=days)
+    b["close"] = [100.0, 100.0, 150.0, 150.0]
+    iso = [d.isoformat() for d in days]
+    # Optieboek: +100 op dag 2, daarna geen waarde meer (de laatste geldt).
+    overlay = {iso[0]: 1000.0, iso[1]: 1100.0}
+    res = core_overlay(b, (CashDividend(days[1], 1.0),), days, 1000.0, overlay, 0.8, 0.10,
+                       0.0, "SPY")
+    # Dag 2: 8 aandelen × 100 + 200 kas + 8 dividend + 100 optie-P&L = 1108.
+    assert res["equity"][1] == pytest.approx(1108.0)
+    # Dag 3: kern 1200 van 1508 = 79,6 %: binnen de band, geen herbalancering.
+    assert res["equity"][2] == pytest.approx(1508.0) and res["rebalances"] == 0
+    flat = {iso[0]: 1000.0}
+    tight = core_overlay(b, (), days, 1000.0, flat, 0.5, 0.01, 10.0, "SPY")
+    # Dag 3: kern 750 van 1250 = 60 %: terug naar 625, met 10 bp op de verkochte 125.
+    assert tight["rebalances"] == 1
+    assert tight["end_equity"] == pytest.approx(1250.0 - 0.125, abs=0.01)
+    assert res["symbol"] == "SPY" and res["target_frac"] == 0.8
+    broke = core_overlay(b, (), days, 1000.0, {iso[0]: 1000.0, iso[1]: -5000.0}, 0.8, 0.1, 0.0,
+                         "SPY")
+    assert broke["rebalances"] == 0 and broke["end_equity"] < 0   # niets te herbalanceren
+
+
+def test_a_replay_with_a_core_reports_it(tmp_path):
+    m = build_market(frame(chain_rows("2023-01-09")), [UnderlyingData("SPY", bars())],
+                     dataclasses.replace(SPEC, end=date(2023, 1, 11)))
+    cfg = CFG.model_copy(update={"core": CFG.core.model_copy(update={"enabled": True})})
+    out = asyncio.run(run_replay(cfg, m, tmp_path))
+    assert out.core is not None and out.core["end_equity"] == pytest.approx(25000.0)
+    other = CFG.model_copy(update={"core": CFG.core.model_copy(update={"enabled": True,
+                                                                         "symbol": "QQQ"})})
+    assert asyncio.run(run_replay(other, m, tmp_path / "b")).core is None
+
+
 def test_replay_on_a_dolthub_market_reports_buy_and_hold(tmp_path):
     m = build_market(frame(chain_rows("2023-01-09")), [UnderlyingData("SPY", bars())],
                      dataclasses.replace(SPEC, end=date(2023, 1, 11)))
     out = asyncio.run(run_replay(CFG, m, tmp_path))
     rec = json.loads((tmp_path / "summary.json").read_text())
     assert rec["buy_hold"]["symbol"] == "SPY" and out.buy_hold["end_equity"] == 25000.0
+    assert rec["marks"] == out.marks and all(v > 0 for v in out.marks.values())
     assert rec["buy_hold"]["total_return"] == 0.0
 
 

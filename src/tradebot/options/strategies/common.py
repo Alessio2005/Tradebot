@@ -124,6 +124,8 @@ def otm_step(chain: Chain, short: PricedOption, n: int) -> PricedOption | None:
 def iv_ok(market: MarketState, underlying: str, cond: IVCondition,
           rules: Rules) -> tuple[bool, str]:
     """(voldaan, spoorregel). De spoorregel zegt of de vervangende regel is gebruikt."""
+    if cond is IVCondition.ANY:
+        return True, "iv:any"
     m = market.iv.get(underlying)
     if m is None:
         return False, "iv:none"

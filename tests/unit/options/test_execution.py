@@ -18,7 +18,7 @@ from tests.unit.options.market_helpers import (
     market,
 )
 from tradebot.options.calendar import NY
-from tradebot.options.contracts import OptionContract, Right
+from tradebot.options.contracts import OptionContract, Quote, Right
 from tradebot.options.execution.broker import ExecutionKind
 from tradebot.options.execution.orders import (
     ComboOrder,
@@ -36,6 +36,7 @@ from tradebot.options.execution.orders import (
 from tradebot.options.execution.paper import PaperBroker
 from tradebot.options.positions import Book, LegIntent, Trend, Urgency
 from tradebot.options.pricing.engines import Method
+from tradebot.options.pricing.implied_vol import IVResult, IVStatus
 from tradebot.options.pricing.surface import Smile, Surface, SurfaceStatus, build_surface
 from tradebot.options.pricing.vanilla import OptionInputs, price
 from tradebot.options.rates import CashDividend
@@ -96,6 +97,20 @@ def test_combo_prices_and_the_walk():
     assert s0.limit == pytest.approx(-1.01) and not s0.done
     assert walk_limit(-1.005, -0.98, 1, 0.01, 0.6).limit == pytest.approx(-1.0)
     assert walk_limit(-1.005, -0.98, 3, 0.01, 0.6).done
+    # Exits (`to_grid`): het plafond naar boven op het raster, minstens één tick, nooit voorbij
+    # natural (regressie: 811 en daarna 675 geannuleerde exits in de replays).
+    g = {"to_grid": True}
+    assert walk_limit(1.00, 1.01, 1, 0.01, 0.6, **g) == WalkStep(1.01, False)
+    assert walk_limit(1.00, 1.01, 2, 0.01, 0.6, **g).done
+    assert walk_limit(1.00, 1.005, 1, 0.01, 0.6, **g).done
+    assert walk_limit(1.00, 1.01, 1, 0.01, 0.6).done            # entry: strikt
+    assert walk_limit(-2.335, -2.315, 0, 0.01, 0.6, **g).limit == pytest.approx(-2.34)
+    assert walk_limit(-2.335, -2.315, 2, 0.01, 0.6, **g) == WalkStep(pytest.approx(-2.32), False)
+    assert walk_limit(-2.335, -2.315, 3, 0.01, 0.6, **g).done
+    assert walk_limit(0.41, 0.44, 2, 0.01, 0.6, **g) == WalkStep(pytest.approx(0.43), False)
+    assert walk_limit(0.41, 0.44, 3, 0.01, 0.6, **g).done
+    assert walk_limit(-0.41, -0.44, 3, 0.01, 0.6, **g).done     # natural < mid
+    assert walk_limit(-0.41, -0.44, 1, 0.01, 0.6, **g) == WalkStep(pytest.approx(-0.42), False)
     # Debit: begin onder mid en loop omhoog naar de ask.
     d0 = walk_limit(1.005, 1.03, 0, 0.01, 1.0)
     assert d0.limit == pytest.approx(1.0)
@@ -238,6 +253,56 @@ def test_a_cancelled_order_never_fills_and_missing_quotes_wait(spread):
 def _hold(b, *rows):
     for c, qty in rows:
         b._book_option(c, qty, 1.0)
+
+
+def test_a_leg_without_a_quote_is_never_worth_zero():
+    """Regressie (red-team 2026-11-28): een open leg zonder bruikbare quote telde als 0 USD.
+    Op 2025-11-24 (AAPL 270C, bid/ask NaN) gaf dat een valse drawdown-HALT."""
+    ch = cached_chain()
+    o = next(x for x in ch.options if x.contract.expiry == E and x.contract.right is Right.PUT
+             and x.contract.strike == 95.0)
+    c, mid = o.contract, o.quote.mid
+    b = PaperBroker(0.0)
+    _hold(b, (c, -1))
+    b.update_market(NOW, {"TST": ch})
+    assert run(b.account()).equity == pytest.approx(-100 * mid)
+    # 1. NaN-quote: QuantLib met de vol van de andere strikes van die expiratie.
+    nan = dataclasses.replace(o, quote=Quote(None, None, NOW), iv_mid=IVResult(IVStatus.NO_QUOTE))
+    b.update_market(NOW, {"TST": dataclasses.replace(
+        ch, options=tuple(nan if x is o else x for x in ch.options))})
+    assert run(b.account()).equity == pytest.approx(-100 * mid, abs=5.0)
+    # 2. Geen vols op die expiratie: de laatste mid.
+    bare = dataclasses.replace(ch, options=tuple(
+        x for x in ch.options if not (x.contract.expiry == E and x.contract.right is Right.PUT)))
+    b.update_market(NOW, {"TST": bare})
+    assert run(b.account()).equity == pytest.approx(-100 * mid)
+    # 3. ... maar nooit onder de intrinsieke waarde.
+    b.update_market(NOW, {"TST": dataclasses.replace(bare, spot=80.0)})
+    assert run(b.account()).equity == pytest.approx(-100 * 15.0)
+    # 4. Op de expiratiedag geen model: de laatste mid of de intrinsieke waarde.
+    b.update_market(NOW, {"TST": dataclasses.replace(nan_chain := dataclasses.replace(
+        ch, options=tuple(nan if x is o else x for x in ch.options)),
+        asof=datetime(2026, 12, 31, 15, 15, tzinfo=NY), spot=90.0)})
+    assert nan_chain.find(c.expiry, c.strike, c.right).quote.mid is None
+    assert run(b.account()).equity == pytest.approx(-100 * max(mid, 5.0))
+    # 5. Nooit gezien en geen vols: de intrinsieke waarde.
+    fresh = PaperBroker(0.0)
+    _hold(fresh, (c, 1))
+    fresh.update_market(NOW, {"TST": dataclasses.replace(bare, spot=90.0)})
+    assert run(fresh.account()).equity == pytest.approx(100 * 5.0)
+    assert dict(b.mark_sources) == {"quote": 1, "model": 1, "last": 3}
+    assert dict(fresh.mark_sources) == {"intrinsic": 1}
+
+
+def test_a_filled_quote_counts_as_its_own_mark_source():
+    ch = cached_chain()
+    o = ch.options[0]
+    filled = dataclasses.replace(o, quote=dataclasses.replace(o.quote, open_interest=0))
+    b = PaperBroker(0.0)
+    _hold(b, (o.contract, 1))
+    b.update_market(NOW, {"TST": dataclasses.replace(ch, options=(filled, *ch.options[1:]))})
+    run(b.account())
+    assert dict(b.mark_sources) == {"filled": 1}
 
 
 def test_settle_exercises_assigns_and_expires():

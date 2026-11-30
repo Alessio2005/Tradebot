@@ -111,3 +111,34 @@ def test_the_five_percent_profile_only_scales_the_risk_budget():
     assert five["risk"]["drawdown_halt_frac"] == 0.20   # ×2, niet ×2,5: de rem loopt tot 20 %
     for s, k in scaled - {("sizing", "drawdown_brake"), ("risk", "drawdown_halt_frac")}:
         assert five[s][k] == pytest.approx(2.5 * RAW[s][k])
+
+
+def test_the_alpha_core_profile_is_the_tested_spy_put_spread_and_nothing_else():
+    # conf/options/alpha_core.yaml (blauwdruk 2026-11-29): alleen deze sleutels wijken af.
+    path = DEFAULT_OPTIONS_CONFIG.with_name("alpha_core.yaml")
+    alpha = yaml.safe_load(path.read_text(encoding="utf-8"))
+    cfg = load_options_config(path)
+    changed = {(s, k) for s in RAW for k in (RAW[s] if isinstance(RAW[s], dict) else {})
+               if alpha[s][k] != RAW[s][k]}
+    assert changed == {
+        ("universe", "underlyings"), ("universe", "share_eligible"), ("universe", "beta_to_spy"),
+        ("strategies", "credit_spread"), ("strategies", "iron_condor"),
+        ("strategies", "debit_vertical"), ("strategies", "calendar_spread"),
+        ("strategies", "long_straddle_strangle"), ("vol_regime", "stress_term_slope"),
+        ("vol_regime", "allowed"), ("theta_harvest", "enabled"),
+        ("sizing", "max_loss_frac_capital"), ("risk", "max_loss_per_underlying_frac"),
+        ("risk", "max_scenario_loss_frac")}
+    cs = cfg.strategies.credit_spread
+    assert (cs.side, cs.dte, cs.short_delta_target, cs.wing_width_frac_spot) == (
+        "put", (35, 65), 0.20, 0.02)
+    assert (cs.take_profit_frac, cs.stop_loss_multiple_credit, cs.close_dte) == (0.5, 2.0, 21)
+    assert (cs.max_open_per_underlying, cs.entry_spacing_days, cs.iv_condition) == (3, 7, "any")
+    assert cfg.universe.underlyings == ("SPY",)
+    assert (cfg.core.enabled, cfg.core.symbol, cfg.core.target_frac) == (True, "SPY", 0.8)
+    assert not load_options_config().core.enabled
+    allowed = alpha["vol_regime"]["allowed"]
+    assert allowed["stress"] == [] and cfg.vol_regime.allowed is not None
+    assert all(allowed[r] == ["credit_spread"] for r in ("rich", "normal", "cheap", "unknown"))
+    # Drie tranches van 5 % passen binnen de grenzen per onderliggende en per scenario.
+    assert 3 * cfg.sizing.max_loss_frac_capital <= cfg.risk.max_loss_per_underlying_frac + 1e-9
+    assert 3 * cfg.sizing.max_loss_frac_capital <= cfg.risk.max_scenario_loss_frac + 1e-9

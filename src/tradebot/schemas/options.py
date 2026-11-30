@@ -150,7 +150,7 @@ class IVMetricsConfig(StrictModel):
 Delta = Annotated[float, Field(gt=0.0, lt=1.0)]
 Days = Annotated[int, Field(ge=0, le=730)]
 Multiple = Annotated[float, Field(gt=0.0, le=20.0)]
-IVConditionName = Literal["high", "low", "very_low"]
+IVConditionName = Literal["high", "low", "very_low", "any"]
 ClockTime = Annotated[str, Field(pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")]
 
 
@@ -185,10 +185,20 @@ class CreditSpreadConfig(_Strategy):
     iv_condition: IVConditionName = "high"
     take_profit_frac: Fraction = 0.50
     stop_loss_multiple_credit: Multiple = 2.0
-    itm_stop_frac: Fraction = 0.01
+    itm_stop_frac: Fraction | None = 0.01    # None = uit
     close_dte: Days = 21
     min_vrp_ratio: Ratio | None = None       # None = uit; aanbevolen 1,10
     short_delta_exit: Delta | None = None    # None = uit; aanbevolen 0,40
+    # Welke kant: `trend` = bull put bij UP en bear call bij DOWN (zoals altijd); `put` = altijd
+    # een bull put, ook zonder trend; `call` = altijd een bear call.
+    side: Literal["trend", "put", "call"] = "trend"
+    # Breedte als fractie van de spot (de long strike het dichtst bij short − frac × spot, aan
+    # de OTM-kant); None = de strikes in `wing_width_strikes` (zoals altijd).
+    wing_width_frac_spot: Fraction | None = None
+    # Hoogstens zoveel open posities van deze strategie per onderliggende (None = geen grens),
+    # en minstens zoveel kalenderdagen tussen twee entries op dezelfde onderliggende (laddering).
+    max_open_per_underlying: Annotated[int, Field(ge=1)] | None = None
+    entry_spacing_days: Annotated[int, Field(ge=1)] | None = None
 
 
 class IronCondorConfig(_Strategy):
@@ -513,6 +523,19 @@ class HedgingConfig(StrictModel):
     interval_seconds: Annotated[float, Field(gt=0.0, le=86400.0)] = 300.0
 
 
+class CoreConfig(StrictModel):
+    """De aandelenkern naast het optieboek (blauwdruk 2026-11-29). De bot handelt hem NIET: in
+    replay rekent `engine.report.core_overlay` de kern uit de slotkoersen van `symbol` erbij
+    (in paper/live houdt de eigenaar hem zelf aan, bv. een UCITS S&P 500-ETF). Zo ligt het
+    risico van de kern niet in de optie-engine en blijven diens grenzen voor het optieboek."""
+
+    enabled: bool = False
+    symbol: str = "SPY"
+    target_frac: Fraction = 0.80               # deel van de totale equity in de kern
+    rebalance_band: Fraction = 0.10            # herbalanceren bij |kern/doel − 1| > dit
+    cost_bps: Annotated[float, Field(ge=0.0, le=100.0)] = 2.0   # per herbalancering, op het bedrag
+
+
 class OptionsConfig(StrictModel):
     universe: UniverseConfig
     filters: FilterConfig
@@ -529,6 +552,7 @@ class OptionsConfig(StrictModel):
     theta_harvest: ThetaHarvestConfig = ThetaHarvestConfig()
     relative_value: RelativeValueConfig = RelativeValueConfig()
     hedging: HedgingConfig = HedgingConfig()
+    core: CoreConfig = CoreConfig()
 
     @model_validator(mode="after")
     def _market_underlying(self) -> OptionsConfig:
